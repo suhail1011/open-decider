@@ -122,7 +122,7 @@ class TypedDecider(nn.Module):
     @classmethod
     def load(cls, path: str | Path, device: str = "cpu"):
         path = Path(path)
-        encoder = AutoModel.from_pretrained(path / "encoder")
+        encoder = load_encoder_fp32(path / "encoder")
         tokenizer = AutoTokenizer.from_pretrained(path / "encoder")
         model = cls(encoder)
         model.load_state_dict(torch.load(path / HEADS_FILE, map_location="cpu"), strict=False)
@@ -132,7 +132,19 @@ class TypedDecider(nn.Module):
     def from_backbone(cls, name_or_path: str):
         """Start from a pretrained encoder, e.g. microsoft/deberta-v3-base or
         answerdotai/ModernBERT-base."""
-        return cls(AutoModel.from_pretrained(name_or_path)), AutoTokenizer.from_pretrained(name_or_path)
+        return cls(load_encoder_fp32(name_or_path)), AutoTokenizer.from_pretrained(name_or_path)
+
+
+def load_encoder_fp32(name_or_path) -> PreTrainedModel:
+    """Load encoder weights in fp32 whatever dtype the checkpoint was saved in.
+
+    Recent transformers versions keep a checkpoint's stored dtype (often fp16),
+    which would mismatch the fp32 heads; training speed comes from autocast.
+    """
+    try:
+        return AutoModel.from_pretrained(name_or_path, dtype=torch.float32)
+    except TypeError:  # transformers < 4.56 names the argument torch_dtype
+        return AutoModel.from_pretrained(name_or_path, torch_dtype=torch.float32)
 
 
 # ---------------------------------------------------------------- losses

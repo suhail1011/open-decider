@@ -31,8 +31,9 @@ class CachedDecider:
     measuring run-to-run determinism on purpose (bypass with ``refresh``).
     """
 
-    def __init__(self, inner: Decider, cache_path: str | Path):
+    def __init__(self, inner: Decider, cache_path: str | Path, chunk_size: int = 50):
         self.inner = inner
+        self.chunk_size = chunk_size  # results are written after each chunk, so a crash loses little
         self.name = inner.name
         self.path = Path(cache_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,11 +48,11 @@ class CachedDecider:
     def predict(self, items: list[TypedItem], refresh: bool = False) -> list[Prediction]:
         keys = [item_key(self.name, it) for it in items]
         todo = [it for it, k in zip(items, keys) if refresh or k not in self._cache]
-        if todo:
-            fresh = self.inner.predict(todo)
-            by_id = {p.id: p for p in fresh}
+        for start in range(0, len(todo), self.chunk_size):
+            chunk = todo[start : start + self.chunk_size]
+            by_id = {p.id: p for p in self.inner.predict(chunk)}
             with open(self.path, "a") as f:
-                for it in todo:
+                for it in chunk:
                     k = item_key(self.name, it)
                     row = by_id[it.id].model_dump(exclude_none=True, mode="json")
                     self._cache[k] = row

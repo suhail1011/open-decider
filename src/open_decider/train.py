@@ -42,6 +42,7 @@ class TrainConfig:
     grad_clip: float = 1.0
     seed: int = 0
     log_every: int = 50
+    amp: bool = True  # mixed precision on CUDA; ignored on CPU
 
 
 def pick_device() -> str:
@@ -76,12 +77,12 @@ def batch_loss(model: TypedDecider, batch_items: list[TypedItem], enc: dict, los
     out = model(enc)
     qtype = enc["qtype"]
     if qtype == "choice":
-        return choice_loss(out, [int(it.gold) for it in batch_items], loss_kind)
+        return choice_loss([o.float() for o in out], [int(it.gold) for it in batch_items], loss_kind)
     device = enc["input_ids"].device
     if qtype == "noul":
         gold = torch.tensor([float(it.gold) for it in batch_items], device=device)
-        return noul_loss(out, gold, loss_kind)
-    mean, std = out
+        return noul_loss(out.float(), gold, loss_kind)
+    mean, std = (t.float() for t in out)
     gold_z = torch.tensor([normalise_score(it, it.gold) for it in batch_items], device=device)
     return score_loss(mean, std, gold_z)
 
@@ -112,15 +113,22 @@ def train(
     total = steps_per_epoch * cfg.epochs
     sched = get_linear_schedule_with_warmup(opt, math.ceil(cfg.warmup_ratio * total), total)
 
+    # fp16 autocast on CUDA (T4/P100 have no bf16); losses are computed in fp32
+    use_amp = cfg.amp and device == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
     history, step = [], 0
     for epoch in range(cfg.epochs):
         for batch_items in type_batches(train_items, cfg.batch_size, rng):
             enc = to_device(encode_batch(tokenizer, batch_items, cfg.max_length), device)
-            loss = batch_loss(model, batch_items, enc, cfg.loss)
+            with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                loss = batch_loss(model, batch_items, enc, cfg.loss)
             opt.zero_grad(set_to_none=True)
-            loss.backward()
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
-            opt.step()
+            scaler.step(opt)
+            scaler.update()
             sched.step()
             history.append(loss.item())
             step += 1

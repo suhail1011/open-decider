@@ -12,6 +12,17 @@ from .schema import TypedItem, read_jsonl, write_jsonl
 app = typer.Typer(add_completion=False, help="Open typed decision model + calibration benchmark.")
 
 
+def take_per_task(items: list[TypedItem], n: int) -> list[TypedItem]:
+    """The first n items of each task, in file order (deterministic subsets)."""
+    seen: dict[str, int] = {}
+    out = []
+    for it in items:
+        if seen.get(it.task, 0) < n:
+            seen[it.task] = seen.get(it.task, 0) + 1
+            out.append(it)
+    return out
+
+
 @app.command()
 def prepare(
     tasks: str = typer.Option("mnli,ag_news,boolq,sst2,stsb", help="Comma-separated task names."),
@@ -76,11 +87,16 @@ def train(
 
 @app.command()
 def evaluate(
-    model: str = typer.Option(..., help="local:<checkpoint> | labelprob:<hf causal LM id> | jev"),
+    model: str = typer.Option(
+        ...,
+        help="local:<checkpoint> | labelprob:<hf causal LM id> | laya[:typed-decisions|english|vega] "
+        "| anyjev[:<hub id or dir>] | jev",
+    ),
     test: Path = typer.Option(..., help="Test JSONL."),
     calib: Path = typer.Option(None, help="Calibration JSONL (for temperature and thresholds)."),
     out: Path = typer.Option(Path("results"), help="Output directory."),
     cache: Path = typer.Option(Path(".cache"), help="Prediction cache directory."),
+    per_task: int = typer.Option(0, help="Use only the first N items of each task in test and calib (0 = all)."),
     n_boot: int = 1000,
 ):
     """Evaluate a model; writes <out>/<name>.json, predictions and a summary table."""
@@ -96,6 +112,14 @@ def evaluate(
         from .adapters.llm_labelprob import LabelProbLLM
 
         inner = LabelProbLLM(arg)
+    elif kind == "laya":
+        from .adapters.laya_adapter import LayaDecider
+
+        inner = LayaDecider(arg or "typed-decisions")
+    elif kind == "anyjev":
+        from .adapters.anyjev_adapter import AnyJevDecider
+
+        inner = AnyJevDecider(arg or None)
     elif kind == "jev":
         from .adapters.jev import JevDecider
 
@@ -107,6 +131,9 @@ def evaluate(
     decider = CachedDecider(inner, cache / f"{safe}.jsonl")
     test_items = read_jsonl(test, TypedItem)
     calib_items = read_jsonl(calib, TypedItem) if calib else None
+    if per_task:
+        test_items = take_per_task(test_items, per_task)
+        calib_items = take_per_task(calib_items, per_task) if calib_items else None
     report, preds = run_eval(decider, test_items, calib_items, n_boot=n_boot)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{safe}.json").write_text(json.dumps(report, indent=2))
