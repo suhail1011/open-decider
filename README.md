@@ -70,7 +70,7 @@ open-decider train --data data/synthetic/train.jsonl --out ckpt/tiny --backbone 
 open-decider evaluate --model local:ckpt/tiny --test data/synthetic/test.jsonl --calib data/synthetic/calib.jsonl
 
 # real run (needs huggingface.co access; a GPU is strongly recommended)
-open-decider prepare --tasks mnli,ag_news,boolq,sst2,stsb --out data/v1
+open-decider prepare --tasks v1 --out data/v1
 open-decider train --data data/v1/train.jsonl --out ckpt/deberta-base-ce --backbone microsoft/deberta-v3-base
 open-decider evaluate --model local:ckpt/deberta-base-ce --test data/v1/test.jsonl --calib data/v1/calib.jsonl
 open-decider evaluate --model labelprob:Qwen/Qwen3-0.6B  --test data/v1/test.jsonl --calib data/v1/calib.jsonl
@@ -107,6 +107,48 @@ Apache-2.0). Both are queried through the shared Jev-style question mapping in `
 GLUE test labels are hidden, so the source validation split is used as `test`,
 and `calib` is carved out of the source train split.
 
+## Held-out-task protocol
+
+Training on the v1 tasks and testing on them measures in-domain performance, which is not a
+fair comparison with general-purpose decision models. In the held-out protocol the model is
+trained on a **disjoint pool of public datasets** (`--tasks heldout-train`) and then tested on
+the five v1 tasks, none of which it has seen.
+
+| Pool task | Type | Source |
+|---|---|---|
+| `dbpedia` (cap 6k) | choice (14) | DBpedia-14 |
+| `yahoo` (cap 6k) | choice (10) | Yahoo! Answers topics |
+| `emotion` | choice (4) | TweetEval emotion |
+| `trec` | choice (6) | TREC question type |
+| `qqp` (cap 10k) | noul | GLUE QQP (duplicate questions) |
+| `qnli` (cap 10k) | noul | GLUE QNLI (does the sentence answer the question) |
+| `cola` | noul | GLUE CoLA (grammatical acceptability) |
+| `yelp` (cap 10k) | score (1–5) | Yelp review stars |
+| `amazon` (cap 10k) | score (1–5) | Amazon review stars (English) |
+
+The datasets are held out, but some **task families** have relatives in the pool, and results
+are reported with that in mind:
+
+| Benchmark task | Family | Nearest relative in the pool |
+|---|---|---|
+| `mnli` | natural language inference | none: fully unseen family |
+| `stsb` | graded semantic similarity | `qqp` (paraphrase, yes/no rather than a score) |
+| `boolq` | reading-comprehension yes/no | `qnli` |
+| `sst2` | binary sentiment | `yelp`/`amazon` (star ratings, as a score) |
+| `ag_news` | topic classification | `dbpedia`, `yahoo` |
+
+`train` stores the checkpoint's training tasks in `train_tasks.json`. `evaluate` then marks every
+test task as `held_out` (or not) in its report, and `--require-heldout` makes it fail if a test task
+was seen in training.
+
+```bash
+open-decider prepare --tasks heldout-train --out data/pool
+open-decider prepare --tasks v1 --out data/v1
+open-decider train --data data/pool/train.jsonl --out ckpt/heldout-ce --backbone microsoft/deberta-v3-base --epochs 2
+open-decider evaluate --model local:ckpt/heldout-ce --test data/v1/test.jsonl --calib data/v1/calib.jsonl --require-heldout
+# or on Kaggle: python scripts/kaggle_run.py push --protocol heldout   (then wait / fetch with --protocol heldout)
+```
+
 ## Layout
 
 ```
@@ -136,8 +178,8 @@ tests/               metric unit tests and end-to-end pipeline tests
       [docs/results-v1-300.md](docs/results-v1-300.md)
 - [x] First real training runs (DeBERTa-v3-base, CE vs. Brier) on a Kaggle T4; results in
       [docs/results-v1-trained.md](docs/results-v1-trained.md)
-- [ ] Held-out-task evaluation (train on some tasks, test on unseen ones) for a fair
-      comparison with the general-purpose decision models
+- [x] Held-out-task protocol (disjoint training pool, guarded evaluation)
+- [ ] Held-out-task results
 - [ ] Calibration-focused stage 2 (Brier-reward RL in the spirit of RLCD / RLCR),
       compared against SFT + temperature scaling as the baseline to beat
 - [ ] Robustness probes (option order, label renaming), more tasks, leaderboard

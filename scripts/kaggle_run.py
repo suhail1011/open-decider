@@ -6,10 +6,10 @@ Kaggle. The kernel is pushed as private, with internet on and a GPU
 accelerator (``--accelerator``, default NvidiaTeslaT4).
 
 Usage:
-  python scripts/kaggle_run.py push   [--backbone B] [--epochs N] [--keep-ckpt] [--accelerator A]
-  python scripts/kaggle_run.py status
-  python scripts/kaggle_run.py wait
-  python scripts/kaggle_run.py fetch  [--out DIR]
+  python scripts/kaggle_run.py push   [--protocol v1|heldout] [--backbone B] [--epochs N] [--keep-ckpt] [--accelerator A]
+  python scripts/kaggle_run.py status [--protocol ...]
+  python scripts/kaggle_run.py wait   [--protocol ...]
+  python scripts/kaggle_run.py fetch  [--protocol ...] [--out DIR]
 
 Needs ``pip install kaggle`` (2.x) and credentials it accepts
 (~/.kaggle/kaggle.json, KAGGLE_USERNAME / KAGGLE_KEY, or KAGGLE_API_TOKEN).
@@ -36,6 +36,7 @@ import base64, io, os, shutil, subprocess, sys, tarfile, time
 SRC = "{src}"
 BACKBONE, EPOCHS, BATCH, MAXLEN, KEEP_CKPT = {backbone!r}, {epochs}, {batch}, {maxlen}, {keep_ckpt}
 LOSSES = {losses!r}
+PROTOCOL = {protocol!r}  # "v1": train and test on the v1 tasks; "heldout": train on a disjoint pool
 
 WORK = "/kaggle/working"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -58,14 +59,23 @@ print("GPU:", torch.cuda.get_device_name(0), flush=True)
 tarfile.open(fileobj=io.BytesIO(base64.b64decode(SRC))).extractall("open-decider", filter="data")
 os.chdir("open-decider")
 run(f"{{sys.executable}} -m pip install -q -e . sentencepiece protobuf")
-run("open-decider prepare --tasks mnli,ag_news,boolq,sst2,stsb --out data/v1")
+run("open-decider prepare --tasks v1 --out data/v1")
+if PROTOCOL == "heldout":
+    run("open-decider prepare --tasks heldout-train --out data/pool --max-test 300")
+    train_data, extra = "data/pool/train.jsonl", "--require-heldout"
+else:
+    train_data, extra = "data/v1/train.jsonl", ""
 for loss in LOSSES:
-    run(f"open-decider train --data data/v1/train.jsonl --out ckpt/{{loss}} --backbone {{BACKBONE}} "
+    ckpt = f"ckpt/{{PROTOCOL}}-{{loss}}"
+    run(f"open-decider train --data {{train_data}} --out {{ckpt}} --backbone {{BACKBONE}} "
         f"--loss {{loss}} --epochs {{EPOCHS}} --batch-size {{BATCH}} --max-length {{MAXLEN}}")
-    run(f"open-decider evaluate --model local:ckpt/{{loss}} --test data/v1/test.jsonl "
-        f"--calib data/v1/calib.jsonl --out {{WORK}}/results")
+    run(f"open-decider evaluate --model local:{{ckpt}} --test data/v1/test.jsonl "
+        f"--calib data/v1/calib.jsonl --out {{WORK}}/results {{extra}}")
+    if PROTOCOL == "heldout":  # in-domain sanity check on the pool's own test splits
+        run(f"open-decider evaluate --model local:{{ckpt}} --test data/pool/test.jsonl "
+            f"--calib data/pool/calib.jsonl --per-task 300 --out {{WORK}}/results/pool")
     if not KEEP_CKPT:
-        shutil.rmtree(f"ckpt/{{loss}}")
+        shutil.rmtree(ckpt)
 if KEEP_CKPT:
     shutil.move("ckpt", os.path.join(WORK, "ckpt"))
 shutil.rmtree(os.path.join(WORK, "open-decider"), ignore_errors=True)  # keep the output small
@@ -103,7 +113,7 @@ def push(a) -> None:
     commit, src = source_b64()
     text = KERNEL_TEMPLATE.format(
         commit=commit, src=src, backbone=a.backbone, epochs=a.epochs, batch=a.batch,
-        maxlen=a.max_length, keep_ckpt=a.keep_ckpt, losses=a.losses.split(","),
+        maxlen=a.max_length, keep_ckpt=a.keep_ckpt, losses=a.losses.split(","), protocol=a.protocol,
     )
     meta = {
         "id": f"{a.user}/{a.slug}",
@@ -144,9 +154,11 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("command", choices=["push", "status", "fetch", "wait"])
     p.add_argument("--user", default=None)
-    p.add_argument("--slug", default="open-decider-train")
+    p.add_argument("--protocol", choices=["v1", "heldout"], default="v1",
+                   help="v1: train and test on the v1 tasks; heldout: train on a disjoint task pool, test on v1")
+    p.add_argument("--slug", default=None, help="kernel slug (default: open-decider-train / open-decider-heldout)")
     p.add_argument("--backbone", default="microsoft/deberta-v3-base")
-    p.add_argument("--losses", default="ce,brier")
+    p.add_argument("--losses", default=None, help="comma-separated (default: ce,brier for v1, ce for heldout)")
     p.add_argument("--epochs", type=int, default=2)
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--max-length", type=int, default=256)
@@ -155,6 +167,8 @@ def main() -> None:
     p.add_argument("--out", default="results/kaggle")
     a = p.parse_args()
     a.user = a.user or username()
+    a.slug = a.slug or ("open-decider-heldout" if a.protocol == "heldout" else "open-decider-train")
+    a.losses = a.losses or ("ce" if a.protocol == "heldout" else "ce,brier")
     if a.command == "push":
         push(a)
     elif a.command == "status":
