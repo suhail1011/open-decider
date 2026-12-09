@@ -91,7 +91,7 @@ Apache-2.0). Both are queried through the shared Jev-style question mapping in `
 
 - **Kaggle, from the command line:** `python scripts/kaggle_run.py push` packs the committed source into a
   private Kaggle notebook (GPU + internet on), then `... wait` and `... fetch --out results/kaggle`.
-  Needs a Kaggle API key (`~/.kaggle/kaggle.json` or `KAGGLE_USERNAME` / `KAGGLE_KEY`).
+  Uses the official `kaggle` CLI (2.x) and its credentials; `--accelerator` picks the GPU (default T4).
 - **Colab or Kaggle, by hand:** open `notebooks/gpu_train.ipynb`.
 
 ## Tasks (v1)

@@ -1,16 +1,18 @@
-"""Run the GPU training job on Kaggle through its REST API.
+"""Run the GPU training job on Kaggle with the official Kaggle CLI.
 
 The committed source tree (``git archive HEAD``) is embedded in the kernel
 script, so the private GitHub repository never has to be reachable from
-Kaggle. The kernel is pushed as private, with GPU and internet enabled.
+Kaggle. The kernel is pushed as private, with internet on and a GPU
+accelerator (``--accelerator``, default NvidiaTeslaT4).
 
 Usage:
-  python scripts/kaggle_run.py push   [--user U] [--slug S] [--backbone B] [--epochs N] [--keep-ckpt]
-  python scripts/kaggle_run.py status [--user U] [--slug S]
-  python scripts/kaggle_run.py fetch  [--user U] [--slug S] [--out DIR]
+  python scripts/kaggle_run.py push   [--backbone B] [--epochs N] [--keep-ckpt] [--accelerator A]
+  python scripts/kaggle_run.py status
+  python scripts/kaggle_run.py wait
+  python scripts/kaggle_run.py fetch  [--out DIR]
 
-Auth: HTTP basic with your Kaggle username and API key, read from
-KAGGLE_USERNAME / KAGGLE_KEY or ~/.kaggle/kaggle.json.
+Needs ``pip install kaggle`` (2.x) and credentials it accepts
+(~/.kaggle/kaggle.json, KAGGLE_USERNAME / KAGGLE_KEY, or KAGGLE_API_TOKEN).
 """
 
 from __future__ import annotations
@@ -19,13 +21,12 @@ import argparse
 import base64
 import json
 import os
+import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
-import httpx
-
-API = "https://www.kaggle.com/api/v1"
 ROOT = Path(__file__).resolve().parents[1]
 
 KERNEL_TEMPLATE = r'''
@@ -71,16 +72,22 @@ print("done", flush=True)
 '''
 
 
-def auth() -> tuple[str, str]:
-    user, key = os.environ.get("KAGGLE_USERNAME"), os.environ.get("KAGGLE_KEY")
-    if not (user and key):
-        cfg = json.loads((Path.home() / ".kaggle" / "kaggle.json").read_text())
-        user, key = cfg["username"], cfg["key"]
-    return user, key
+def username() -> str:
+    user = os.environ.get("KAGGLE_USERNAME")
+    if not user:
+        cfg = Path.home() / ".kaggle" / "kaggle.json"
+        user = json.loads(cfg.read_text())["username"] if cfg.exists() else None
+    if not user:
+        raise SystemExit("Pass --user or set KAGGLE_USERNAME")
+    return user
 
 
-def client() -> httpx.Client:
-    return httpx.Client(base_url=API, auth=auth(), timeout=60.0, follow_redirects=True)
+def kaggle(*args: str, check: bool = True) -> str:
+    p = subprocess.run(["kaggle", *args], capture_output=True, text=True)
+    out = (p.stdout + p.stderr).strip()
+    if check and p.returncode:
+        raise SystemExit(f"kaggle {' '.join(args)} failed:\n{out}")
+    return out
 
 
 def source_b64() -> tuple[str, str]:
@@ -97,58 +104,39 @@ def push(a) -> None:
         commit=commit, src=src, backbone=a.backbone, epochs=a.epochs, batch=a.batch,
         maxlen=a.max_length, keep_ckpt=a.keep_ckpt, losses=a.losses.split(","),
     )
-    body = {
-        "slug": f"{a.user}/{a.slug}",
-        "newTitle": a.slug,
-        "text": text,
+    meta = {
+        "id": f"{a.user}/{a.slug}",
+        "title": a.slug,
+        "code_file": "script.py",
         "language": "python",
-        "kernelType": "script",
-        "isPrivate": True,
-        "enableGpu": True,
-        "enableTpu": False,
-        # enableGpu alone now gives a CPU session; the accelerator is chosen by machine shape
-        "machineShape": a.accelerator,
-        "enableInternet": True,
-        "datasetDataSources": [],
-        "competitionDataSources": [],
-        "kernelDataSources": [],
-        "modelDataSources": [],
-        "categoryIds": [],
+        "kernel_type": "script",
+        "is_private": True,
+        "enable_gpu": True,
+        "enable_tpu": False,
+        "enable_internet": True,
+        "machine_shape": a.accelerator,
+        "dataset_sources": [],
+        "competition_sources": [],
+        "kernel_sources": [],
+        "model_sources": [],
     }
-    with client() as c:
-        r = c.post("/kernels/push", json=body)
-    print(r.status_code, r.text[:1000])
-    r.raise_for_status()
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "script.py").write_text(text)
+        Path(d, "kernel-metadata.json").write_text(json.dumps(meta, indent=2))
+        print(kaggle("kernels", "push", "-p", d, "--accelerator", a.accelerator))
     print(f"pushed commit {commit}; source {len(src) / 1024:.0f} KiB base64")
 
 
-def status(a) -> dict:
-    with client() as c:
-        r = c.get("/kernels/status", params={"userName": a.user, "kernelSlug": a.slug})
-    r.raise_for_status()
-    s = r.json()
-    print(json.dumps(s))
-    return s
+def status(a) -> str:
+    out = kaggle("kernels", "status", f"{a.user}/{a.slug}")
+    print(out)
+    m = re.search(r'status "?([A-Za-z_.]+)"?', out)
+    return (m.group(1) if m else out).split(".")[-1].lower()
 
 
 def fetch(a) -> None:
-    out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
-    with client() as c:
-        r = c.get("/kernels/output", params={"userName": a.user, "kernelSlug": a.slug})
-        r.raise_for_status()
-        data = r.json()
-        (out / "kernel.log").write_text(data.get("log") or "")
-        for f in data.get("files", []):
-            name = f["fileName"]
-            dest = out / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with httpx.stream("GET", f["url"], timeout=300.0, follow_redirects=True) as resp:
-                resp.raise_for_status()
-                with open(dest, "wb") as fh:
-                    for chunk in resp.iter_bytes():
-                        fh.write(chunk)
-            print("downloaded", name)
+    Path(a.out).mkdir(parents=True, exist_ok=True)
+    print(kaggle("kernels", "output", f"{a.user}/{a.slug}", "-p", a.out, "-o"))
 
 
 def main() -> None:
@@ -165,7 +153,7 @@ def main() -> None:
     p.add_argument("--accelerator", default="NvidiaTeslaT4", help="Kaggle machine shape, e.g. NvidiaTeslaT4")
     p.add_argument("--out", default="results/kaggle")
     a = p.parse_args()
-    a.user = a.user or auth()[0]
+    a.user = a.user or username()
     if a.command == "push":
         push(a)
     elif a.command == "status":
@@ -173,7 +161,7 @@ def main() -> None:
     elif a.command == "fetch":
         fetch(a)
     else:  # wait: poll until the run ends
-        while status(a).get("status") not in ("complete", "error", "cancelAcknowledged"):
+        while status(a) not in ("complete", "error", "cancelacknowledged", "cancel_acknowledged"):
             time.sleep(120)
 
 
