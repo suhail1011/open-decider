@@ -179,7 +179,11 @@ tests/               metric unit tests and end-to-end pipeline tests
 - [x] First real training runs (DeBERTa-v3-base, CE vs. Brier) on a Kaggle T4; results in
       [docs/results-v1-trained.md](docs/results-v1-trained.md)
 - [x] Held-out-task protocol (disjoint training pool, guarded evaluation)
-- [ ] Held-out-task results
+- [x] Held-out-task results: trained on the 9-dataset pool, the model does **not** transfer
+      (around label-prob-baseline level on unseen tasks); see
+      [docs/results-v1-heldout.md](docs/results-v1-heldout.md)
+- [ ] Broader training mix (many tasks, paraphrased questions, shuffled options) and
+      leave-one-family-out evaluation
 - [ ] Calibration-focused stage 2 (Brier-reward RL in the spirit of RLCD / RLCR),
       compared against SFT + temperature scaling as the baseline to beat
 - [ ] Robustness probes (option order, label renaming), more tasks, leaderboard
