@@ -9,7 +9,7 @@ from open_decider.data.synthetic import make_synthetic, make_tiny_encoder, make_
 from open_decider.evaluate import evaluate, summary_table
 from open_decider.model import TypedDecider, encode_batch
 from open_decider.schema import Option, Prediction, TypedItem
-from open_decider.train import TrainConfig, predict, train
+from open_decider.train import TrainConfig, batch_loss, predict, split_by_seqs, train
 
 
 def test_schema_validation():
@@ -46,8 +46,12 @@ def test_choice_head_can_overfit_small_batch():
     # path end to end - pairing, ragged softmax, loss and gradients - in seconds.
     tok = make_tiny_tokenizer()
     model = TypedDecider(make_tiny_encoder(len(tok), seed=0), dropout=0.0)
+    for mod in model.modules():  # no encoder dropout either: memorisation should be deterministic
+        if isinstance(mod, torch.nn.Dropout):
+            mod.p = 0.0
     items = make_synthetic(16, noise=0.0, seed=0, tasks=["syn_color"])
-    cfg = TrainConfig(epochs=150, batch_size=16, lr=1e-3, head_lr=1e-3, warmup_ratio=0.0, log_every=0)
+    # 64 option sequences, so the default max_seqs=32 also exercises micro-batching here
+    cfg = TrainConfig(epochs=300, batch_size=16, lr=2e-3, head_lr=2e-3, warmup_ratio=0.0, log_every=0)
     hist = train(model, tok, items, cfg, device="cpu")
     preds = predict(model, tok, items, device="cpu")
     assert hist[-1] < 0.6 * hist[0]
@@ -126,3 +130,26 @@ def test_labelprob_baseline_with_tiny_lm():
             assert 0 < p.p_yes < 1
         else:
             assert 0 <= p.score <= 10
+
+
+def test_split_by_seqs_respects_budget():
+    items = [it for it in make_synthetic(60, seed=1) if it.type == "choice"][:10]
+    chunks = split_by_seqs(items, 7)
+    assert [it.id for c in chunks for it in c] == [it.id for it in items]
+    assert all(sum(len(it.options) for it in c) <= 7 or len(c) == 1 for c in chunks)
+    assert len(chunks) > 1
+
+
+def test_microbatch_gradients_match_full_batch():
+    tok = make_tiny_tokenizer()
+    items = [it for it in make_synthetic(60, seed=2) if it.type == "choice"][:8]
+
+    def grads(max_seqs):
+        torch.manual_seed(0)
+        model = TypedDecider(make_tiny_encoder(len(tok), seed=0)).eval()  # eval: no dropout noise
+        for chunk in split_by_seqs(items, max_seqs):
+            loss = batch_loss(model, chunk, encode_batch(tok, chunk), "ce") * (len(chunk) / len(items))
+            loss.backward()
+        return torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])
+
+    assert torch.allclose(grads(10_000), grads(5), atol=1e-5)

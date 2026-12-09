@@ -38,6 +38,7 @@ BACKBONE, EPOCHS, BATCH, MAXLEN, KEEP_CKPT = {backbone!r}, {epochs}, {batch}, {m
 LOSSES = {losses!r}
 
 WORK = "/kaggle/working"
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 os.chdir(WORK)
 log = open(os.path.join(WORK, "run.log"), "a")
 

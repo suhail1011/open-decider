@@ -65,6 +65,7 @@ def train(
     batch_size: int = 16,
     lr: float = 3e-5,
     max_length: int = 256,
+    max_seqs: int = typer.Option(32, help="Max encoder sequences per forward pass (micro-batching; lower it on OOM)."),
     seed: int = 0,
 ):
     """Stage 1: supervised training of the typed heads and encoder."""
@@ -79,7 +80,7 @@ def train(
         model = TypedDecider(make_tiny_encoder(len(tokenizer), seed=seed))
     else:
         model, tokenizer = TypedDecider.from_backbone(backbone)
-    cfg = TrainConfig(epochs=epochs, batch_size=batch_size, lr=lr, max_length=max_length, loss=loss, seed=seed)
+    cfg = TrainConfig(epochs=epochs, batch_size=batch_size, lr=lr, max_length=max_length, loss=loss, seed=seed, max_seqs=max_seqs)
     run_train(model, tokenizer, items, cfg, log=typer.echo)
     model.save(out, tokenizer)
     typer.echo(f"saved checkpoint to {out}")

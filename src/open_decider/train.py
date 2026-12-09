@@ -43,6 +43,9 @@ class TrainConfig:
     seed: int = 0
     log_every: int = 50
     amp: bool = True  # mixed precision on CUDA; ignored on CPU
+    # cap on encoder sequences per forward pass; a choice item costs one sequence per
+    # option, so big choice batches are split into micro-batches with gradient accumulation
+    max_seqs: int = 32
 
 
 def pick_device() -> str:
@@ -71,6 +74,26 @@ def type_batches(items: list[TypedItem], batch_size: int, rng: random.Random | N
     if rng is not None:
         rng.shuffle(batches)
     return batches
+
+
+def n_seqs(it: TypedItem) -> int:
+    return len(it.options) if it.type == "choice" else 1
+
+
+def split_by_seqs(batch_items: list[TypedItem], max_seqs: int) -> list[list[TypedItem]]:
+    """Cut a batch into consecutive chunks of at most ``max_seqs`` encoder sequences
+    (always at least one item per chunk)."""
+    chunks, cur, used = [], [], 0
+    for it in batch_items:
+        k = n_seqs(it)
+        if cur and used + k > max_seqs:
+            chunks.append(cur)
+            cur, used = [], 0
+        cur.append(it)
+        used += k
+    if cur:
+        chunks.append(cur)
+    return chunks
 
 
 def batch_loss(model: TypedDecider, batch_items: list[TypedItem], enc: dict, loss_kind: str) -> torch.Tensor:
@@ -120,17 +143,21 @@ def train(
     history, step = [], 0
     for epoch in range(cfg.epochs):
         for batch_items in type_batches(train_items, cfg.batch_size, rng):
-            enc = to_device(encode_batch(tokenizer, batch_items, cfg.max_length), device)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
-                loss = batch_loss(model, batch_items, enc, cfg.loss)
             opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
+            batch_total = 0.0
+            # each loss is a per-item mean, so weighting chunks by size keeps the full-batch loss
+            for chunk in split_by_seqs(batch_items, cfg.max_seqs):
+                enc = to_device(encode_batch(tokenizer, chunk, cfg.max_length), device)
+                with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                    loss = batch_loss(model, chunk, enc, cfg.loss) * (len(chunk) / len(batch_items))
+                scaler.scale(loss).backward()
+                batch_total += loss.item()
             scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             scaler.step(opt)
             scaler.update()
             sched.step()
-            history.append(loss.item())
+            history.append(batch_total)
             step += 1
             if cfg.log_every and step % cfg.log_every == 0:
                 recent = history[-cfg.log_every :]
@@ -147,11 +174,13 @@ def predict(
     batch_size: int = 32,
     max_length: int = 256,
     device: str | None = None,
+    max_seqs: int = 64,
 ) -> list[Prediction]:
     device = device or pick_device()
     model.to(device).eval()
     preds: list[Prediction] = []
-    for batch_items in type_batches(items, batch_size, None):
+    batches = [c for b in type_batches(items, batch_size, None) for c in split_by_seqs(b, max_seqs)]
+    for batch_items in batches:
         t0 = time.perf_counter()
         enc = to_device(encode_batch(tokenizer, batch_items, max_length), device)
         out = model(enc)
