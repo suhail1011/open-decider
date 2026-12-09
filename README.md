@@ -76,6 +76,24 @@ open-decider evaluate --model local:ckpt/deberta-base-ce --test data/v1/test.jso
 open-decider evaluate --model labelprob:Qwen/Qwen3-0.6B  --test data/v1/test.jsonl --calib data/v1/calib.jsonl
 ```
 
+### Open decision models as baselines
+
+```bash
+open-decider evaluate --model laya:typed-decisions --test data/v1/test.jsonl --calib data/v1/calib.jsonl --per-task 300
+open-decider evaluate --model anyjev            --test data/v1/test.jsonl --calib data/v1/calib.jsonl --per-task 300
+```
+
+`laya:*` wraps [Laya](https://huggingface.co/convaiinnovations/laya) (Apache-2.0) and `anyjev[:<checkpoint>]`
+wraps [any2jev](https://pypi.org/project/any2jev/) checkpoints (default `huaweifeng/any2jev-qwen3-0.6b`,
+Apache-2.0). Both are queried through the shared Jev-style question mapping in `adapters/typed_api.py`.
+
+### GPU training on Kaggle or Colab
+
+- **Kaggle, from the command line:** `python scripts/kaggle_run.py push` packs the committed source into a
+  private Kaggle notebook (GPU + internet on), then `... wait` and `... fetch --out results/kaggle`.
+  Needs a Kaggle API key (`~/.kaggle/kaggle.json` or `KAGGLE_USERNAME` / `KAGGLE_KEY`).
+- **Colab or Kaggle, by hand:** open `notebooks/gpu_train.ipynb`.
+
 ## Tasks (v1)
 
 | Task | Type | Source |
