@@ -131,10 +131,13 @@ tests/               metric unit tests and end-to-end pipeline tests
 - [ ] **Jev adapter** – transport, retries, timing and cost accounting are done;
       the request/response mapping is a deliberate TODO until it is written
       from the official API docs
-- [ ] Dataset converters checked against the live datasets (written, not yet
-      run, because the development environment had no Hub access)
-- [ ] First real training runs (DeBERTa-v3-base / ModernBERT-base) and results
-- [ ] Adapters for open decision models (Open-Jev, Laya, AnyJev)
+- [x] Dataset converters checked against the live datasets
+- [x] Adapters for open decision models (Laya, AnyJev); baseline results in
+      [docs/results-v1-300.md](docs/results-v1-300.md)
+- [x] First real training runs (DeBERTa-v3-base, CE vs. Brier) on a Kaggle T4; results in
+      [docs/results-v1-trained.md](docs/results-v1-trained.md)
+- [ ] Held-out-task evaluation (train on some tasks, test on unseen ones) for a fair
+      comparison with the general-purpose decision models
 - [ ] Calibration-focused stage 2 (Brier-reward RL in the spirit of RLCD / RLCR),
       compared against SFT + temperature scaling as the baseline to beat
 - [ ] Robustness probes (option order, label renaming), more tasks, leaderboard
