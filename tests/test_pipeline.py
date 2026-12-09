@@ -153,3 +153,17 @@ def test_microbatch_gradients_match_full_batch():
         return torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])
 
     assert torch.allclose(grads(10_000), grads(5), atol=1e-5)
+
+
+def test_score_std_floor_bounds_the_loss():
+    from open_decider.model import MIN_SCORE_STD, score_loss
+
+    tok = make_tiny_tokenizer()
+    model = TypedDecider(make_tiny_encoder(len(tok))).eval()
+    with torch.no_grad():
+        model.score_head.bias[1] = -50.0  # push softplus to ~0: a collapsed std
+    items = [it for it in make_synthetic(20, seed=3) if it.type == "score"][:4]
+    mean, std = model(encode_batch(tok, items))
+    assert torch.all(std >= MIN_SCORE_STD - 1e-6)
+    worst = score_loss(torch.zeros(4), std, torch.ones(4))  # every prediction off by the full range
+    assert worst.item() < 0.5 / MIN_SCORE_STD**2

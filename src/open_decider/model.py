@@ -75,6 +75,12 @@ def encode_batch(tokenizer: PreTrainedTokenizerBase, items: list[TypedItem], max
 
 
 # ---------------------------------------------------------------- model
+# Floor on the score head's std, in normalised units (0.05 = 0.2 stars on a 1-5 scale).
+# With integer labels (star ratings) the Gaussian NLL can drive std towards zero, after
+# which every miss costs (err/std)^2 and training diverges; the floor bounds that.
+MIN_SCORE_STD = 0.05
+
+
 class TypedDecider(nn.Module):
     def __init__(self, encoder: PreTrainedModel, dropout: float = 0.1):
         super().__init__()
@@ -106,7 +112,7 @@ class TypedDecider(nn.Module):
             return self.noul_head(pooled).squeeze(-1)
         out = self.score_head(pooled)
         mean = torch.sigmoid(out[:, 0])
-        std = F.softplus(out[:, 1]) + 1e-3
+        std = F.softplus(out[:, 1]) + MIN_SCORE_STD
         return mean, std
 
     # ------------------------------------------------------------ persistence
