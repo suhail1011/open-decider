@@ -49,9 +49,12 @@ def run(cmd):
     if p.returncode:
         raise SystemExit(f"command failed: {{cmd}}")
 
-tarfile.open(fileobj=io.BytesIO(base64.b64decode(SRC))).extractall("open-decider")
+import torch
+if not torch.cuda.is_available():  # don't burn hours of quota training on CPU
+    raise SystemExit("No GPU attached to this session (check the accelerator setting / phone verification).")
+print("GPU:", torch.cuda.get_device_name(0), flush=True)
+tarfile.open(fileobj=io.BytesIO(base64.b64decode(SRC))).extractall("open-decider", filter="data")
 os.chdir("open-decider")
-run("nvidia-smi -L")
 run(f"{{sys.executable}} -m pip install -q -e . sentencepiece protobuf")
 run("open-decider prepare --tasks mnli,ag_news,boolq,sst2,stsb --out data/v1")
 for loss in LOSSES:
@@ -103,6 +106,8 @@ def push(a) -> None:
         "isPrivate": True,
         "enableGpu": True,
         "enableTpu": False,
+        # enableGpu alone now gives a CPU session; the accelerator is chosen by machine shape
+        "machineShape": a.accelerator,
         "enableInternet": True,
         "datasetDataSources": [],
         "competitionDataSources": [],
@@ -157,6 +162,7 @@ def main() -> None:
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--max-length", type=int, default=256)
     p.add_argument("--keep-ckpt", action="store_true")
+    p.add_argument("--accelerator", default="NvidiaTeslaT4", help="Kaggle machine shape, e.g. NvidiaTeslaT4")
     p.add_argument("--out", default="results/kaggle")
     a = p.parse_args()
     a.user = a.user or auth()[0]
